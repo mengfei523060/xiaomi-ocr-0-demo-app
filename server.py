@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Xiaomi-OCR-0 App — standalone web app; open it, fill in the model API, run.
+"""Xiaomi-OCR-0 App — standalone web app with the model bundled in app/model.
 
-Same task features as demo/server.py (document parsing, region mode, KIE,
-VQA, PDF books with live progress), but the model endpoint is configured in
-the browser on every request — base URL + model name + optional API key —
-and works with any OpenAI-compatible server or Ollama.
+Same task features as demo/server.py (document parsing, KIE,
+VQA, PDF books with live progress), with zero configuration: the built-in
+GGUF is served by a llama-server this App starts locally, or by an Ollama
+model imported from app/model/Modelfile. Programmatic callers may still
+pass a custom OpenAI-compatible config per request (see README).
 
 Run:
     python3 app/server.py --port 8790
@@ -114,10 +115,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.path = "/index.html"
             return super().do_GET()
         if path == "/api/env":
-            env = pipeline.layout_status()
-            env["defaults"] = pipeline.DEFAULTS
-            env["app"] = "xiaomi-ocr-app"
-            return self._json(200, env)
+            return self._json(200, {"defaults": pipeline.DEFAULTS, "app": "xiaomi-ocr-app"})
         if path == "/api/model":
             return self._json(200, model_manager.status())
         if path == "/api/samples":
@@ -169,13 +167,6 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, {"ok": True})
         self.send_error(404, "not found")
 
-    def do_OPTIONS(self):
-        self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.end_headers()
-
     # ── request plumbing ───────────────────────────────────────────────────
     def _read_json(self):
         try:
@@ -211,7 +202,6 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(data)
 
@@ -245,17 +235,12 @@ class Handler(SimpleHTTPRequestHandler):
         else:
             result = pipeline.ocr_image(cfg, image_base64=req["image_base64"],
                                         mode=req.get("mode", "page"), max_tokens=max_tokens,
-                                        prompt=req.get("prompt") or None,
-                                        concurrency=req.get("concurrency") or 4,
-                                        progress=self._stream_progress)
+                                        prompt=req.get("prompt") or None)
             content = result["markdown"]
         return {"content": content, "result": result, "model": cfg["model"],
                 "latency_ms": int((time.monotonic() - started) * 1000),
                 "usage": result.get("usage", {}), "warning": result.get("warning", ""),
-                "mode": result.get("mode", req.get("mode", "page")),
-                "regions": result.get("region_results", [])}
-
-    _stream_progress = None  # set per streaming request; callable(event) or None
+                "mode": result.get("mode", req.get("mode", "page"))}
 
     def _handle_run(self, stream=False):
         req = self._read_json()
@@ -284,22 +269,13 @@ class Handler(SimpleHTTPRequestHandler):
                 self.wfile.write(f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode())
                 self.wfile.flush()
 
-        def progress(ev):
-            try:
-                send("progress", ev)
-            except OSError:
-                pass
-
         def run():
-            self._stream_progress = progress
             try:
                 outcome["ok"] = True
                 outcome["value"] = self._run_image_task(req)
             except Exception as exc:  # noqa: BLE001
                 outcome["ok"] = False
                 outcome["error"] = str(exc)
-            finally:
-                self._stream_progress = None
 
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
@@ -320,8 +296,8 @@ class Handler(SimpleHTTPRequestHandler):
         except pipeline.ApiError as exc:
             return self._json(400, {"error": str(exc)})
         mode = (req.get("mode") or "page").strip().lower()
-        if mode not in {"page", "region"}:
-            return self._json(400, {"error": "PDF mode 必须是 page 或 region"})
+        if mode != "page":
+            return self._json(400, {"error": "PDF mode 必须是 page"})
         max_tokens = req.get("max_tokens") or pipeline.DEFAULTS["max_tokens"]
         max_pages = req.get("max_pages")
         dpi = req.get("dpi") or 150

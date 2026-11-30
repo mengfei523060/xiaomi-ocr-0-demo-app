@@ -26,8 +26,8 @@ VENV = ROOT / ".venv"
 REQUIREMENTS = ROOT / "core" / "requirements.txt"
 SERVER = ROOT / "server.py"
 
-# 复用 venv 前实际探测：解释器能启动 + 三个依赖能导入（跨系统拷来的坏 venv 在这里被拦下）
-PROBE = "import PIL, pypdfium2, numpy"
+# 复用 venv 前实际探测：解释器能启动 + 两个依赖能导入（跨系统拷来的坏 venv 在这里被拦下）
+PROBE = "import PIL, pypdfium2"
 
 
 def venv_python(app_root: Path = ROOT, osname: str = os.name) -> Path:
